@@ -18,6 +18,7 @@ from miles.rollout.base_types import (
     RolloutFnTrainOutput,
     compute_kv_cache_namespace,
 )
+from miles.rollout.filter_hub.common_filters import apply_aborted_filter, apply_missing_reward_filter
 from miles.rollout.generate_hub.single_turn import generate
 from miles.rollout.generate_utils.generate_endpoint_utils import policy_uses_routing_key
 from miles.rollout.inference_rollout.compatibility import load_generate_function
@@ -158,12 +159,42 @@ async def generate_and_rm_group(
 
     log_prefix = f"[group indices={[getattr(s, 'index', '?') for s in group]}]"
     logger.debug(f"{log_prefix} Starting group with {len(group)} samples")
+    # Keep the original scheduler credit until a failed sibling's replacement settles.
+    # Successful siblings still return their credits immediately.
+    retry_siblings = (
+        len(group) in (16, 32) and not evaluation and getattr(args, "fully_async", False) and not args.partial_rollout
+    )
+    first_pass_done = asyncio.Event()
+    remaining = len(group)
+    failures = 0
+
+    async def run_sibling(prompt, params):
+        nonlocal remaining, failures
+        if not retry_siblings:
+            return await generate_and_rm(state, prompt, params, evaluation=evaluation)
+
+        # Generation hooks may mutate nested metadata or append tokens in place.
+        result = await generate_and_rm(state, deepcopy(prompt), params)
+        failed = not apply_aborted_filter(args, [result]).keep or (
+            not args.group_rm and not apply_missing_reward_filter(args, [result]).keep
+        )
+        failures += int(failed)
+        remaining -= 1
+        if remaining == 0 or failures > 2:
+            first_pass_done.set()
+        if failed:
+            await first_pass_done.wait()
+            if failures <= 2 and not state.aborted:
+                logger.info("Retrying unusable rollout sibling group=%s sample=%s", prompt.group_index, prompt.index)
+                return await generate_and_rm(state, deepcopy(prompt), params)
+        return result
+
     tasks = []
     for idx, sample in enumerate(group):
         current_sampling_params = sampling_params.copy()
         if getattr(args, "sglang_enable_deterministic_inference", False):
             current_sampling_params["sampling_seed"] = args.rollout_seed + idx
-        task = asyncio.create_task(generate_and_rm(state, sample, current_sampling_params, evaluation=evaluation))
+        task = asyncio.create_task(run_sibling(sample, current_sampling_params))
         if sample_done_callback is not None:
             # fires on success, exception, and cancellation, so in-flight accounting is conserved
             task.add_done_callback(lambda _task: sample_done_callback())

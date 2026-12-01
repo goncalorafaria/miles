@@ -51,3 +51,13 @@ and exports `sglang_num_running_reqs`, `sglang_num_queue_reqs`, and
 Token usage is the fraction of KV token capacity in use. An unavailable
 engine contributes a gap. Engine metrics can also be viewed under
 **Metrics → engine metrics** when the Miles dashboard is enabled.
+
+## Retry an unusable sibling
+
+For fully async training with 16 or 32 sibling trajectories and partial rollout disabled,
+Miles retries each failed sibling once if one or two siblings returned an aborted
+sample or a missing per-sample reward. It retains successful siblings, including
+zero-reward trajectories. Each replacement starts from the original prompt with the
+same sample identity. Three or more failures, or a failed replacement, go through
+the existing group filters. With group-level scoring, only aborts are eligible before
+the group is scored.

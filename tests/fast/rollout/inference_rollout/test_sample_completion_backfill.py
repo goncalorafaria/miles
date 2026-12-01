@@ -357,3 +357,71 @@ class TestSubmissionSchedulers:
         assert pending == {never}
 
         never.cancel()
+
+
+@pytest.mark.parametrize("size,failed,persist", [(16, 1, True), (16, 2, False), (32, 2, False), (32, 3, False)])
+async def test_retry_only_unusable_siblings(monkeypatch, size, failed, persist):
+    from miles.rollout.inference_rollout import inference_rollout_common as common
+
+    state = FakeGenerateState(make_args(fully_async=True, partial_rollout=False, group_rm=False))
+    prompts = [Sample(index=i, group_index=7, prompt="same", metadata={"history": []}) for i in range(size)]
+    calls = [0] * size
+    credits = []
+
+    async def generate(state, sample, params, evaluation=False):
+        i = sample.index
+        assert sample.metadata["history"] == []
+        sample.metadata["history"].append(i)
+        calls[i] += 1
+        sample.status = Sample.Status.COMPLETED
+        sample.reward = 0
+        if i < failed and (calls[i] == 1 or persist):
+            if i == 0:
+                sample.status = Sample.Status.ABORTED
+            else:
+                sample.reward = None
+        return [sample]
+
+    monkeypatch.setattr(common, "generate_and_rm", generate)
+    result = await common.generate_and_rm_group(state, prompts, {}, sample_done_callback=lambda: credits.append(1))
+    assert [slot[0].index for slot in result] == list(range(size))
+    assert calls == [2 if i < failed <= 2 else 1 for i in range(size)]
+    assert len(credits) == size
+    assert all(sample.metadata["history"] == [] for sample in prompts)
+    assert (result[0][0].status == Sample.Status.ABORTED) == (persist or failed > 2)
+
+
+async def test_failed_sibling_holds_credit_until_retry_finishes(monkeypatch):
+    from miles.rollout.inference_rollout import inference_rollout_common as common
+
+    state = FakeGenerateState(make_args(fully_async=True, partial_rollout=False, group_rm=False))
+    prompts = [Sample(index=i, prompt="same") for i in range(16)]
+    retry_started = asyncio.Event()
+    release_retry = asyncio.Event()
+    calls = 0
+    credits = []
+
+    async def generate(state, sample, params, evaluation=False):
+        nonlocal calls
+        sample.status = Sample.Status.COMPLETED
+        sample.reward = 0
+        if sample.index == 0:
+            calls += 1
+            if calls == 1:
+                sample.status = Sample.Status.ABORTED
+            else:
+                retry_started.set()
+                await release_retry.wait()
+        return sample
+
+    monkeypatch.setattr(common, "generate_and_rm", generate)
+    task = asyncio.create_task(
+        common.generate_and_rm_group(state, prompts, {}, sample_done_callback=lambda: credits.append(1))
+    )
+    try:
+        await asyncio.wait_for(retry_started.wait(), timeout=5)
+        assert len(credits) == 15
+    finally:
+        release_retry.set()
+        await task
+    assert len(credits) == 16
