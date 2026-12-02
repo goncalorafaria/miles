@@ -1,4 +1,4 @@
-"""Run disjoint Harbor shards as local processes against one LiteRegistry gateway."""
+"""Run disjoint Harbor shards as local processes with shared LiteRegistry Podman workers."""
 
 import argparse
 import asyncio
@@ -55,6 +55,7 @@ async def run_shard(args, index, names, env):
             "temperature=0.0",
             "--agent-kwarg",
             "top_p=1.0",
+            *(["--agent-kwarg", f"direct_sglang_url={args.sglang_url}"] if args.sglang_url else []),
             "--jobs-dir",
             str(args.output),
             "--job-name",
@@ -95,7 +96,8 @@ async def run_shard(args, index, names, env):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway", required=True, help="LiteRegistry gateway root URL")
-    parser.add_argument("--model", required=True, help="Model ID registered at the gateway")
+    parser.add_argument("--model", required=True, help="Model ID advertised by the inference endpoint")
+    parser.add_argument("--sglang-url", help="Direct SGLang OpenAI API base URL, including /v1")
     parser.add_argument("--output", type=Path, required=True, help="New job directory")
     parser.add_argument("--manifest", type=Path, default=Path(__file__).parent / "tasks.json")
     parser.add_argument("--shards", type=int, default=8)
@@ -110,7 +112,7 @@ async def main():
     env = dict(
         os.environ,
         PODMAN_GATEWAY=gateway,
-        OPENAI_BASE_URL=f"{gateway}/v1",
+        OPENAI_BASE_URL=args.sglang_url or f"{gateway}/v1",
         TBLITE_TASK_MANIFEST=str(args.manifest.resolve()),
     )
     # Harbor imports the example plugins in each child process.

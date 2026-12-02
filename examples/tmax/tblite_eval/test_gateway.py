@@ -34,6 +34,28 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[0]["extra_headers"], calls[1]["extra_headers"])
             self.assertNotEqual(calls[0]["extra_headers"], calls[2]["extra_headers"])
 
+    async def test_direct_sglang(self):
+        url = "http://sglang:30000/v1"
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = GatewayAgent(logs_dir=Path(tmp), model_name="hosted_vllm/test", direct_sglang_url=url)
+            with patch("gateway_agent.litellm.acompletion", new_callable=AsyncMock) as call:
+                await agent._query_with_retry("hosted_vllm/test", [])
+            self.assertEqual(call.await_args.kwargs["api_base"], url)
+            self.assertNotIn("extra_headers", call.await_args.kwargs)
+
+            root = Path(tmp)
+            manifest = root / "tasks.json"
+            manifest.write_text('{"task": {}}')
+            cli = ["run", "--gateway", "http://gateway", "--model", "test", "--sglang-url", url, "--manifest", str(manifest), "--output", str(root / "job"), "--attempts", "1"]
+
+            async def harbor(argv, env):
+                self.assertIn(f"direct_sglang_url={url}", argv)
+                self.assertEqual(env["OPENAI_BASE_URL"], url)
+                self.assertEqual(env["PODMAN_GATEWAY"], "http://gateway")
+
+            with patch.object(sys, "argv", cli), patch.object(runner, "run_harbor", harbor), patch.object(runner, "read_scores", return_value=({"task": [1]}, [])), contextlib.redirect_stdout(io.StringIO()):
+                await runner.main()
+
     async def test_long_script_and_natural_exit_124(self):
         class ShellSession:
             async def execute(self, command, stdin=None, **kwargs):

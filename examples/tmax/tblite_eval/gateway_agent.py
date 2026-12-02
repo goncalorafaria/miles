@@ -24,9 +24,11 @@ logger = logging.getLogger(__name__)
 
 
 class GatewayAgent(Vanillux2Agent):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, direct_sglang_url: str | None = None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.chat_session_id = f"tblite-{uuid.uuid4().hex}"
+        if direct_sglang_url:
+            self.api_base = direct_sglang_url
+        self.chat_session_id = None if direct_sglang_url else f"tblite-{uuid.uuid4().hex}"
 
     async def _execute_bash(self, command, environment):
         if not command:
@@ -51,7 +53,8 @@ class GatewayAgent(Vanillux2Agent):
                     "request_timeout": llm_timeout,
                     "num_retries": 0,
                 }
-                completion_kwargs["extra_headers"] = {"X-Session-ID": self.chat_session_id}
+                if self.chat_session_id is not None:
+                    completion_kwargs["extra_headers"] = {"X-Session-ID": self.chat_session_id}
                 if self.temperature is not None:
                     completion_kwargs["temperature"] = self.temperature
                 if self.top_p is not None and not (model.startswith("anthropic/") and self.temperature is not None):
