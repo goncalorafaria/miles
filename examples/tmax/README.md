@@ -550,3 +550,5 @@ Open differences from open-instruct and the work on them are tracked in [ROADMAP
 - Every agent process runs on the head node (`--pin-rollout-manager-to-head`); open-instruct's environment actors
   run on every node. The sandboxes still spread: the head drives the other nodes' podman over TCP.
 - Group-granular dropping: one infra failure discards its whole group.
+
+For single-host Harbor evaluation, see [TBLite through LiteRegistry](tblite_eval/README.md).

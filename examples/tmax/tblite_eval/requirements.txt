@@ -1,0 +1,4 @@
+harbor==0.6.6
+litellm==1.83.14
+literegistry-podman-client==0.1.7
+tmax @ git+https://github.com/hamishivi/tmax.git@2c7f55e0e879cb16a21fe8cd6edbd08a976e43d3
